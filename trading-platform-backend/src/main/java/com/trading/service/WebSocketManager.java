@@ -9,7 +9,6 @@ import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.client.standard.StandardWebSocketClient;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
-import java.net.URI;
 import java.util.logging.Logger;
 
 @Service
@@ -18,14 +17,14 @@ public class WebSocketManager {
     private static final Logger logger =
             Logger.getLogger(WebSocketManager.class.getName());
 
-    private static final String WS_BASE_URL =
-            "ws://s138.sysfx.com:10106/ws?token=";
+    private static final String WS_URL =
+            "wss://edforex138.acttrader.com/charts/ws";
 
     private boolean isConnected = false;
-    private WebSocketSession session;
+    private boolean fallbackStarted = false;
+    private long lastPriceMessageTime = 0;
 
-    @Autowired
-    private AuthService authService;
+    private WebSocketSession session;
 
     @Autowired
     private PriceWebSocketHandler priceHandler;
@@ -37,21 +36,6 @@ public class WebSocketManager {
 
     public synchronized void connect() {
         try {
-            String token = authService.getToken();
-
-            if (token == null || token.isBlank()) {
-
-                logger.warning("⚠️ Token missing. Starting fallback simulation mode.");
-
-                isConnected = true;
-
-                startFallbackSimulation();
-
-                return;
-            }
-
-            String wsUrl = WS_BASE_URL + token;
-
             StandardWebSocketClient client = new StandardWebSocketClient();
 
             session = client.execute(new TextWebSocketHandler() {
@@ -60,17 +44,34 @@ public class WebSocketManager {
                 public void afterConnectionEstablished(WebSocketSession session) {
                     isConnected = true;
                     logger.info("✅ WebSocket connected");
+
+                    String subscribeMessage =
+                            "{\"event\":\"subscribe\",\"channel\":\"charts\",\"symbol\":\"EURUSD\",\"timeframe\":\"M1\"}";
+
+                    try {
+                        session.sendMessage(new TextMessage(subscribeMessage));
+                        logger.info("📤 Subscription message sent");
+                    } catch (Exception e) {
+                        logger.severe("❌ Failed to send subscription message: " + e.getMessage());
+                    }
                 }
 
                 @Override
                 protected void handleTextMessage(WebSocketSession session, TextMessage message) {
-                    priceHandler.handleMessage(message.getPayload());
+                    String payload = message.getPayload();
+
+                    priceHandler.handleMessage(payload);
+
+                    if (!payload.equalsIgnoreCase("heartbeat")) {
+                        lastPriceMessageTime = System.currentTimeMillis();
+                    }
                 }
 
                 @Override
                 public void handleTransportError(WebSocketSession session, Throwable exception) {
                     isConnected = false;
                     logger.severe("❌ WebSocket error: " + exception.getMessage());
+                    startFallbackSimulation();
                 }
 
                 @Override
@@ -78,53 +79,70 @@ public class WebSocketManager {
                                                   org.springframework.web.socket.CloseStatus status) {
                     isConnected = false;
                     logger.warning("⚠️ WebSocket closed: " + status);
+                    startFallbackSimulation();
                 }
 
-            }, wsUrl).get();
+            }, WS_URL).get();
 
         } catch (Exception e) {
             isConnected = false;
             logger.severe("❌ WebSocket connection failed: " + e.getMessage());
+            startFallbackSimulation();
         }
     }
 
     @Scheduled(fixedDelay = 3000)
-    public void reconnectIfNeeded() {
+    public void monitorConnection() {
         if (!isConnected) {
             logger.warning("🔄 Reconnecting WebSocket...");
             connect();
+            return;
+        }
+
+        boolean noPriceDataYet =
+                lastPriceMessageTime == 0 &&
+                !fallbackStarted;
+
+        if (noPriceDataYet) {
+            logger.warning("⚠️ WebSocket connected but only heartbeat received. Starting fallback demo prices.");
+            startFallbackSimulation();
         }
     }
 
     public boolean isConnected() {
         return isConnected;
     }
-    private void startFallbackSimulation() {
+
+    private synchronized void startFallbackSimulation() {
+        if (fallbackStarted) {
+            return;
+        }
+
+        fallbackStarted = true;
 
         new Thread(() -> {
-
             try {
+                logger.info("✅ Fallback simulation mode started");
 
                 while (true) {
-
-                    double eur = 1.08 + (Math.random() * 0.01);
-                    double gbp = 1.27 + (Math.random() * 0.01);
-                    double btc = 1.50 + (Math.random() * 500);
+                    double eur = 1.17650 + (Math.random() * 0.001);
+                    double gbp = 1.36150 + (Math.random() * 0.001);
+                    double usdJpy = 156.30 + (Math.random() * 0.30);
+                    double xau = 4734.00 + (Math.random() * 5);
+                    double btc = 65000 + (Math.random() * 500);
 
                     priceHandler.updateManualPrice("EURUSD", eur);
                     priceHandler.updateManualPrice("GBPUSD", gbp);
+                    priceHandler.updateManualPrice("USDJPY", usdJpy);
+                    priceHandler.updateManualPrice("XAUUSD", xau);
                     priceHandler.updateManualPrice("BTCUSD", btc);
 
                     Thread.sleep(1000);
-
                 }
 
             } catch (Exception e) {
-
-                logger.severe("Fallback simulation failed");
-
+                logger.severe("Fallback simulation failed: " + e.getMessage());
             }
-
         }).start();
     }
 }

@@ -237,6 +237,8 @@ ${notification.type === "success" ? "bg-green-600" : "bg-red-600"}`}>
                   <option value="EURUSD">EURUSD</option>
                   <option value="GBPUSD">GBPUSD</option>
                   <option value="BTCUSD">BTCUSD</option>
+                  <option value="XAUUSD">XAUUSD</option>
+                  <option value="USDJPY">USDJPY</option>
                 </select>
               </div>
               <div>
